@@ -10483,6 +10483,8 @@ const FR_TYPE_META = {
   field_observation:  { label: 'Field Observation', prefix: 'FOR' },
   special_inspection: { label: 'Special Inspection', prefix: 'SI' },
   daily_report:       { label: 'Daily Log',          prefix: 'DLR' },
+  letter:             { label: 'Letter',             prefix: 'LTR' },
+  assessment:         { label: 'Assessment Report',  prefix: 'AR'  },
 };
 const FR_COMPLIANCE_META = {
   compliant:      { label: 'Compliant',      cls: 'badge-green' },
@@ -10549,6 +10551,8 @@ function renderFieldReports() {
     field_observation: 'Field Observation',
     special_inspection: 'Special Inspection',
     daily_report: 'Daily Log',
+    letter: 'Letter',
+    assessment: 'Assessment Report',
   };
 
   body.innerHTML = list.map(r => `
