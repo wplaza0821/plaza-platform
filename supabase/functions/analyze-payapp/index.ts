@@ -615,8 +615,30 @@ Deno.serve(async (req) => {
       throw new Error("llm_truncated: response hit max_tokens — schedule too long to extract in one pass");
     }
     const text = (data?.content || []).map((c: any) => c?.text || "").join("").trim();
-    const cleaned = text.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```$/i, "").trim();
-    return JSON.parse(cleaned);
+    try {
+      return extractJsonObject(text);
+    } catch (e) {
+      // 2026-12-06: TRPV PA#7 failed twice here with stop_reason=end_turn and no
+      // record of what the model returned. Log enough of the raw reply to diagnose.
+      console.log(JSON.stringify({ evt: "llm_parse_failed", fn: "analyze-payapp",
+        len: text.length, head: text.slice(0, 400), tail: text.slice(-400), err: String(e).slice(0, 200) }));
+      throw new Error("llm_parse_failed: " + String(e).slice(0, 200));
+    }
+  }
+
+  // Tolerant JSON extraction: the model sometimes wraps the object in prose or a
+  // code fence, or leaves a trailing comma. Try strict first, then the outermost
+  // {...} span, then the same span with trailing commas removed.
+  function extractJsonObject(text: string): any {
+    const unfenced = text.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
+    try { return JSON.parse(unfenced); } catch { /* fall through */ }
+    const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fence) { try { return JSON.parse(fence[1].trim()); } catch { /* fall through */ } }
+    const a = text.indexOf("{"), b = text.lastIndexOf("}");
+    if (a === -1 || b <= a) throw new Error("no JSON object in model reply");
+    const span = text.slice(a, b + 1);
+    try { return JSON.parse(span); } catch { /* fall through */ }
+    return JSON.parse(span.replace(/,\s*([}\]])/g, "$1"));
   }
 
   function normalize(llmJson: any) {

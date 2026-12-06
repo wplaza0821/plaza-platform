@@ -4124,9 +4124,9 @@ async function openPayAppModal(payAppId, forceEdit = false) {
           </div>
           ${paDoc.analysis && Array.isArray(paDoc.analysis.warnings) && paDoc.analysis.warnings.length ? `<div class="warn-banner" style="margin-top:6px;">⚠️ ${paDoc.analysis.warnings.map(escapeHtml).join(' ')}</div>` : ''}
         ` : `
-          <div class="text-muted" style="margin-bottom:10px;">No pay application uploaded. Upload the contractor's G703 to auto-fill below. <strong>Native Excel (.xlsx) is best</strong> — it imports instantly and reconciles exactly; a PDF/image scan is read by AI (~1–2 min) and should be verified.</div>
-          <input type="file" id="paImportFile" accept=".pdf,.xlsx,.xls,.csv,image/jpeg,image/png" />
-          <button class="btn btn-primary btn-sm" id="paImportUploadBtn" style="margin-top:10px;">📄 Upload Pay Application (Excel or PDF)</button>
+          <div class="text-muted" style="margin-bottom:10px;">No pay application uploaded. <strong>Upload the Excel pay application (.xlsx)</strong> — it fills in the G703 below instantly and exactly. Put the <em>signed</em> PDF under Supporting Documents, not here. A PDF/scan here is read by AI (~2 min), can fail, and must be verified.</div>
+          <input type="file" id="paImportFile" accept=".xlsx,.xls,.csv,.pdf,image/jpeg,image/png" />
+          <button class="btn btn-primary btn-sm" id="paImportUploadBtn" style="margin-top:10px;">📊 Upload Excel Pay Application (.xlsx)</button>
         `}
       </div>` ; })() : ''}
 
@@ -4497,7 +4497,8 @@ function payAppFooter(pa, editable, hasWaiver) {
     buttons.push(`<button class="btn btn-danger" id="deletePaBtn" onclick="deletePayApp('${pa.id}')">Delete Draft</button>`);
     buttons.push(`<div style="flex:1"></div>`);
     buttons.push(`<button class="btn btn-secondary" onclick="closeModal()">Save &amp; Close</button>`);
-    buttons.push(`<button class="btn btn-primary" id="submitPaBtn" ${hasWaiver ? '' : 'disabled'} onclick="submitPayApp('${pa.id}')">${hasWaiver ? 'Submit for Review' : 'Upload Waiver to Submit'}</button>`);
+    const _busy = window.PA_ANALYZING === pa.id;
+    buttons.push(`<button class="btn btn-primary" id="submitPaBtn" ${hasWaiver && !_busy ? '' : 'disabled'} onclick="submitPayApp('${pa.id}')">${_busy ? 'Wait — importing…' : (hasWaiver ? 'Submit for Review' : 'Upload Waiver to Submit')}</button>`);
   } else if (isOwner() && ['submitted','under_review'].includes(pa.status)) {
     // Approval needs the lien waiver AND both certification confirmations
     // (engineer/architect signature block + notary seal).
@@ -4718,6 +4719,15 @@ async function uploadPayAppImport(pa, { fileOnly = false } = {}) {
   if (!allowedMime.includes(file.type) && !allowedExt.includes(ext)) {
     toast('Allowed: Excel (.xlsx/.xls/.csv) — preferred — or PDF/JPG/PNG scan', 'error'); return;
   }
+  // 2026-12-06 (TRPV PA#7): a signed PDF dropped in the import box went to the AI
+  // reader, failed, and the app was submitted with nothing imported. Steer to Excel.
+  if (!fileOnly && !['xlsx','xls','csv'].includes(ext)) {
+    const goOn = confirm('This is a PDF/scan, not the Excel pay application.\n\n' +
+      'Excel (.xlsx) imports instantly and exactly. A PDF is read by AI, takes about 2 minutes, and can fail.\n\n' +
+      'If this is the SIGNED copy, press Cancel and attach it under Supporting Documents instead, then upload the Excel file here.\n\n' +
+      'Continue with the PDF anyway?');
+    if (!goOn) return;
+  }
 
   const btn = document.getElementById(fileOnly ? 'paFileUploadBtn' : 'paImportUploadBtn');
   if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> Uploading…'; }
@@ -4765,7 +4775,10 @@ async function paAnalyze(docId, payAppId) {
   // Native spreadsheets parse server-side in ~1s; PDF/image scans go through AI (~1–2 min).
   const _doc = (DATA.payAppDocs || []).find(d => d.id === docId);
   const _isXlsx = /\.(xlsx|xls|csv)$/i.test(_doc?.file_name || _doc?.file_path || '');
-  toast(_isXlsx ? 'Importing spreadsheet…' : 'Analyzing scan with AI… this can take 1–2 min', 'info');
+  toast(_isXlsx ? 'Importing spreadsheet…' : 'Analyzing scan with AI… this can take 1–2 min. Do not submit until it finishes.', 'info');
+  // Lock Submit while the import runs (TRPV PA#7 was submitted mid-analysis, 2026-12-04).
+  window.PA_ANALYZING = payAppId;
+  { const sBtn = document.getElementById('submitPaBtn'); if (sBtn) { sBtn.disabled = true; sBtn.textContent = 'Wait — importing…'; } }
   // Guard against an indefinitely-hanging request: abort after 210s so the
   // button never spins forever. A dense scanned G703 (100+ lines) legitimately
   // takes ~90s per LLM pass; the edge fn caps itself at 2 passes, so ~200s is
@@ -4784,6 +4797,7 @@ async function paAnalyze(docId, payAppId) {
       signal: ctrl.signal,
     });
     clearTimeout(timer);
+    window.PA_ANALYZING = null;
     let j = {}; try { j = await res.json(); } catch {}
     if (!res.ok || j?.error) {
       const map = {
@@ -4796,7 +4810,8 @@ async function paAnalyze(docId, payAppId) {
         download_failed: 'Could not read the uploaded PDF from storage.',
         no_lines_extracted: 'No line items could be read from the PDF. Check that it is a G703 continuation sheet.',
         llm_failed: 'AI analysis failed. ' + (j?.detail || ''),
-        llm_parse_failed: 'AI returned an unreadable result. Try re-analyzing.',
+        llm_parse_failed: 'AI returned an unreadable result. Upload the Excel (.xlsx) pay application instead.',
+        llm_error: 'AI could not read this PDF. Upload the Excel (.xlsx) pay application instead.',
         audit_write_failed: 'The audit record could not be written, so the analysis was not saved. ' + (j?.detail || ''),
       };
       throw new Error(map[j?.error] || j?.detail || j?.message || j?.error || ('HTTP ' + res.status));
@@ -4815,6 +4830,7 @@ async function paAnalyze(docId, payAppId) {
     paReview(docId, payAppId);
   } catch (e) {
     clearTimeout(timer);
+    window.PA_ANALYZING = null;
     await loadAllData();
     const _pa = DATA.payApps.find(x => x.id === payAppId);
     openPayAppModal(payAppId, _pa?.status === 'draft');
@@ -5555,9 +5571,21 @@ async function submitPayApp(payAppId) {
   const proj = getProject(pa.project_id);
   const waiver = DATA.lienWaivers.find(w => w.pay_app_id === pa.id);
   if (!waiver) { toast('Waiver required before submitting', 'error'); return; }
+  if (window.PA_ANALYZING === pa.id) { toast('The pay application is still importing — wait for it to finish, then Apply, then Submit.', 'error'); return; }
 
   // Validate no over-billed lines
   const lines = DATA.payAppLines.filter(l => l.pay_app_id === pa.id);
+
+  // Block an empty submission: nothing billed this period means nothing was
+  // imported/applied (TRPV PA#7, 2026-12-04, went in at $0 this way).
+  const billedThisPeriod = lines.reduce((s, l) => s + Math.abs(Number(l.work_completed_this_period) || 0) + Math.abs(Number(l.materials_stored) || 0), 0);
+  if (billedThisPeriod < 0.005) {
+    if (!isOwner()) {
+      alert('Nothing is billed on this pay application yet ($0 this period).\n\nUpload the Excel pay application, click Review & Apply, then Submit.');
+      return;
+    }
+    if (!confirm('This pay application bills $0 this period — nothing has been imported or entered. Submit anyway?')) return;
+  }
   for (const l of lines) {
     const si = DATA.sovItems.find(s => s.id === l.sov_item_id);
     if (!si) continue;
